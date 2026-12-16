@@ -488,3 +488,27 @@ jobs:
           prerelease: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # 清理历史 Release，只保留最新的 5 个（连同对应 tag 一起删除）
+  cleanup-old-releases:
+    name: Cleanup Old Releases
+    runs-on: ubuntu-latest
+    needs: [build-windows, build-macos, build-linux]
+    if: always()
+    permissions:
+      contents: write
+    steps:
+      - name: Keep only the newest 5 releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 \
+            --json tagName,publishedAt,createdAt \
+            --jq 'sort_by(.publishedAt // .createdAt) | reverse | .[5:] | .[].tagName' \
+            > old-releases.txt
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            echo "Deleting old release: $tag"
+            gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+          done < old-releases.txt
