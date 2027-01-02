@@ -243,6 +243,8 @@ jobs:
 
       - name: Calculate CLI version
         id: cli-version
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           node --input-type=module <<'NODE'
@@ -274,19 +276,34 @@ jobs:
 
           let prevVersion = null;
           try {
-            const prevResponse = await fetch(
-              'https://github.com/hardy-one/lobe-release/releases/latest/download/cli-latest.json',
-              { headers: { accept: 'application/json' } },
+            // Scan recent releases' cli-latest.json rather than releases/latest, because a release
+            // published early by publish-cli (or without desktop assets yet) can lack CLI or move
+            // releases/latest away from the highest CLI version.
+            const relRes = await fetch(
+              'https://api.github.com/repos/hardy-one/lobe-release/releases?per_page=15',
+              {
+                headers: {
+                  accept: 'application/vnd.github+json',
+                  ...(process.env.GITHUB_TOKEN ? { authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}),
+                },
+              },
             );
-            if (prevResponse.ok) {
-              const prevJson = await prevResponse.json();
-              if (typeof prevJson.version === 'string' && parse(prevJson.version)) {
-                prevVersion = prevJson.version.trim();
-              } else {
-                console.log(`Ignoring invalid previous cli-latest.json version: ${prevJson.version}`);
+            if (relRes.ok) {
+              const releases = await relRes.json();
+              for (const rel of releases) {
+                const asset = (rel.assets || []).find((a) => a.name === 'cli-latest.json');
+                if (!asset) continue;
+                const r = await fetch(asset.browser_download_url, { headers: { accept: 'application/json' } });
+                if (!r.ok) continue;
+                const j = await r.json();
+                if (typeof j.version === 'string' && parse(j.version)) {
+                  if (!prevVersion || compare(parse(j.version), parse(prevVersion)) > 0) {
+                    prevVersion = j.version.trim();
+                  }
+                }
               }
             } else {
-              console.log(`No previous cli-latest.json (HTTP ${prevResponse.status})`);
+              console.log(`GitHub releases list returned HTTP ${relRes.status}`);
             }
           } catch (error) {
             console.log(`Failed to read previous cli-latest.json: ${error.message}`);
