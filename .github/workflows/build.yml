@@ -118,45 +118,6 @@ jobs:
           fi
 
   # ============================================================
-  # 提前创建/确保本次 tag 的 Release 存在，避免 Windows/Linux/CLI 并发首次上传互相覆盖
-  # ============================================================
-  ensure-release:
-    name: Ensure GitHub Release
-    runs-on: ubuntu-latest
-    needs: [calculate-version]
-    permissions:
-      contents: write
-
-    steps:
-      - name: Ensure release exists for tag
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.calculate-version.outputs.tag }}
-          TITLE: ${{ needs.calculate-version.outputs.tag }}
-        run: |
-          set -euo pipefail
-          BODY=$(cat <<EOF_BODY
-          ## 🔨 Hardy Build — ${TAG}
-
-          > Custom build from \`${{ env.SOURCE_BRANCH }}\` branch of \`${{ env.SOURCE_REPO }}\`.
-
-          ### 🖥️ Platforms
-          Windows \`*-setup.exe\` · Linux \`*.AppImage\` / \`*.deb\` / \`*.rpm\` / \`*.snap\` / \`*.tar.gz\`
-          （实际产物取决于各平台构建结果）
-
-          ### ⚠️ Important Notes
-          - This is a custom hardy build and is NOT intended for production use.
-          - May contain unstable or incomplete changes. Use at your own risk.
-          - Linux 自动更新仅对 AppImage 生效，其他格式请手动重装。
-          EOF_BODY
-          )
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $TAG already exists"
-          else
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TITLE" --notes "$BODY" --prerelease=false
-          fi
-
-  # ============================================================
   # Docker 镜像（linux/amd64，推送 Docker Hub）
   # ============================================================
   build-docker:
@@ -409,7 +370,7 @@ jobs:
   build-windows:
     name: Build Windows Desktop
     runs-on: windows-2025
-    needs: [calculate-version, ensure-release]
+    needs: [calculate-version]
 
     steps:
       - name: Checkout source code
@@ -512,7 +473,7 @@ jobs:
   build-linux:
     name: Build Linux Desktop
     runs-on: ubuntu-latest
-    needs: [calculate-version, ensure-release]
+    needs: [calculate-version]
 
     steps:
       - name: Checkout source code
@@ -622,7 +583,7 @@ jobs:
   publish-cli:
     name: Publish CLI
     runs-on: ubuntu-latest
-    needs: [ensure-release, build-cli]
+    needs: [calculate-version, build-cli]
     permissions:
       contents: write
 
@@ -636,11 +597,18 @@ jobs:
       - name: Upload CLI assets to Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.calculate-version.outputs.tag }}
+          SOURCE_BRANCH: ${{ env.SOURCE_BRANCH }}
+          SOURCE_REPO: ${{ env.SOURCE_REPO }}
         run: |
           set -euo pipefail
           cd release-cli
           ls -la
-          gh release upload "${{ needs.calculate-version.outputs.tag }}" --repo "$GITHUB_REPOSITORY" --clobber cli-latest.json lobehub-cli-*.tgz
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" \
+              --notes "Custom build from \`$SOURCE_BRANCH\` branch of \`$SOURCE_REPO\`." --prerelease=false || true
+          fi
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber cli-latest.json lobehub-cli-*.tgz
 
   # 清理历史 Release，只保留最新的 5 个（连同对应 tag 一起删除）
   cleanup-old-releases:
