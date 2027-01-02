@@ -118,6 +118,45 @@ jobs:
           fi
 
   # ============================================================
+  # 提前创建/确保本次 tag 的 Release 存在，避免 Windows/Linux/CLI 并发首次上传互相覆盖
+  # ============================================================
+  ensure-release:
+    name: Ensure GitHub Release
+    runs-on: ubuntu-latest
+    needs: [calculate-version]
+    permissions:
+      contents: write
+
+    steps:
+      - name: Ensure release exists for tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.calculate-version.outputs.tag }}
+          TITLE: ${{ needs.calculate-version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          BODY=$(cat <<EOF_BODY
+          ## 🔨 Hardy Build — ${TAG}
+
+          > Custom build from \`${{ env.SOURCE_BRANCH }}\` branch of \`${{ env.SOURCE_REPO }}\`.
+
+          ### 🖥️ Platforms
+          Windows \`*-setup.exe\` · Linux \`*.AppImage\` / \`*.deb\` / \`*.rpm\` / \`*.snap\` / \`*.tar.gz\`
+          （实际产物取决于各平台构建结果）
+
+          ### ⚠️ Important Notes
+          - This is a custom hardy build and is NOT intended for production use.
+          - May contain unstable or incomplete changes. Use at your own risk.
+          - Linux 自动更新仅对 AppImage 生效，其他格式请手动重装。
+          EOF_BODY
+          )
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists"
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TITLE" --notes "$BODY" --prerelease=false
+          fi
+
+  # ============================================================
   # Docker 镜像（linux/amd64，推送 Docker Hub）
   # ============================================================
   build-docker:
@@ -370,7 +409,7 @@ jobs:
   build-windows:
     name: Build Windows Desktop
     runs-on: windows-2025
-    needs: [calculate-version]
+    needs: [calculate-version, ensure-release]
 
     steps:
       - name: Checkout source code
@@ -473,7 +512,7 @@ jobs:
   build-linux:
     name: Build Linux Desktop
     runs-on: ubuntu-latest
-    needs: [calculate-version]
+    needs: [calculate-version, ensure-release]
 
     steps:
       - name: Checkout source code
@@ -583,7 +622,7 @@ jobs:
   publish-cli:
     name: Publish CLI
     runs-on: ubuntu-latest
-    needs: [calculate-version, build-cli, build-windows, build-linux]
+    needs: [ensure-release, build-cli]
     permissions:
       contents: write
 
@@ -607,7 +646,7 @@ jobs:
   cleanup-old-releases:
     name: Cleanup Old Releases
     runs-on: ubuntu-latest
-    needs: [build-windows, build-linux, publish-cli]
+    needs: [build-docker, build-agent-runtime, build-windows, build-linux, publish-cli]
     if: always()
     permissions:
       contents: write
