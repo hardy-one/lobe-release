@@ -203,6 +203,106 @@ jobs:
           cache-to: type=gha,mode=max,scope=agent-runtime
 
   # ============================================================
+  # CLI（打包为 tarball，随 Release 发布，不发布到 npm）
+  # ============================================================
+  build-cli:
+    name: Build CLI
+    runs-on: ubuntu-latest
+    needs: [calculate-version]
+
+    env:
+      CLI_VERSION: ${{ needs.calculate-version.outputs.version }}
+      CLI_TAG: ${{ needs.calculate-version.outputs.tag }}
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          ref: ${{ env.SOURCE_BRANCH }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+
+      - name: Install bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        run: pnpm install
+
+      - name: Install CLI workspace dependencies
+        working-directory: apps/cli
+        run: pnpm install
+
+      - name: Set CLI package version
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const file = "apps/cli/package.json";
+            const pkg = JSON.parse(fs.readFileSync(file, "utf8"));
+            pkg.version = process.argv[1];
+            fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + "\n");
+          ' "$CLI_VERSION"
+          echo "CLI package version: $(jq -r .version apps/cli/package.json)"
+
+      - name: Build publishable CLI bundle
+        working-directory: apps/cli
+        run: npm run prepublishOnly
+
+      - name: Verify CLI version
+        run: |
+          set -euo pipefail
+          actual="$(node apps/cli/dist/index.js --version)"
+          echo "CLI --version output: $actual"
+          if [ "$actual" != "$CLI_VERSION" ]; then
+            echo "❌ CLI version mismatch: expected $CLI_VERSION, got $actual"
+            exit 1
+          fi
+
+      - name: Pack CLI
+        working-directory: apps/cli
+        run: |
+          set -euo pipefail
+          npm pack --ignore-scripts
+          ls -la ./*.tgz
+          TARBALL="lobehub-cli-${CLI_VERSION}.tgz"
+          if [ ! -f "$TARBALL" ]; then
+            echo "❌ Expected tarball $TARBALL was not created"
+            exit 1
+          fi
+          mkdir -p "$GITHUB_WORKSPACE/release-cli"
+          cp "$TARBALL" "$GITHUB_WORKSPACE/release-cli/"
+
+      - name: Generate CLI manifest
+        run: |
+          set -euo pipefail
+          SOURCE_SHA="$(git rev-parse HEAD)"
+          jq -n \
+            --arg version "$CLI_VERSION" \
+            --arg tag "$CLI_TAG" \
+            --arg tarball "https://github.com/hardy-one/lobe-release/releases/download/${CLI_TAG}/lobehub-cli-${CLI_VERSION}.tgz" \
+            --arg sourceSha "$SOURCE_SHA" \
+            '{version: $version, tag: $tag, tarball: $tarball, sourceSha: $sourceSha}' \
+            > release-cli/cli-latest.json
+          cat release-cli/cli-latest.json
+
+      - name: Upload CLI artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: release-cli
+          path: release-cli/
+          retention-days: 3
+
+  # ============================================================
   # Windows 桌面端
   # ============================================================
   build-windows:
@@ -415,11 +515,37 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  # ============================================================
+  # 发布 CLI 资产到同一个 GitHub Release（不重写 Release body）
+  # ============================================================
+  publish-cli:
+    name: Publish CLI
+    runs-on: ubuntu-latest
+    needs: [calculate-version, build-cli, build-windows, build-linux]
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download CLI artifacts
+        uses: actions/download-artifact@v6
+        with:
+          name: release-cli
+          path: release-cli
+
+      - name: Upload CLI assets to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd release-cli
+          ls -la
+          gh release upload "${{ needs.calculate-version.outputs.tag }}" --repo "$GITHUB_REPOSITORY" --clobber cli-latest.json lobehub-cli-*.tgz
+
   # 清理历史 Release，只保留最新的 5 个（连同对应 tag 一起删除）
   cleanup-old-releases:
     name: Cleanup Old Releases
     runs-on: ubuntu-latest
-    needs: [build-windows, build-linux]
+    needs: [build-windows, build-linux, publish-cli]
     if: always()
     permissions:
       contents: write
